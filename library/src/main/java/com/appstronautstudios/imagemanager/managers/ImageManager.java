@@ -3,8 +3,10 @@ package com.appstronautstudios.imagemanager.managers;
 import android.Manifest;
 import android.app.Activity;
 import android.content.ContentValues;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -15,11 +17,11 @@ import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.view.View;
 import android.widget.ImageView;
 
-import androidx.annotation.RequiresApi;
 import androidx.core.content.FileProvider;
 
 import com.appstronautstudios.imagemanager.utils.SuccessFailListener;
@@ -31,10 +33,14 @@ import com.karumi.dexter.listener.PermissionRequest;
 import com.karumi.dexter.listener.single.PermissionListener;
 
 import java.io.File;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.channels.FileChannel;
 import java.util.HashMap;
 
 public class ImageManager {
@@ -77,14 +83,15 @@ public class ImageManager {
             "SensorTopBorder", "ISO", "JpgFromRaw", "Xmp", "NewSubfileType", "SubfileType",
             "ExifIFDPointer", "GPSInfoIFDPointer", "InteroperabilityIFDPointer", "SubIFDPointer",
             "CameraSettingsIFDPointer", "ImageProcessingIFDPointer"};
+
     /**
      * ScalingLogic defines how scaling should be carried out if source and
      * destination image has different aspect ratio.
-     *
+     * <p>
      * CROP: Scales the image the minimum amount while making sure that at least
      * one of the two dimensions fit inside the requested destination area.
      * Parts of the source image will be cropped to realize this.
-     *
+     * <p>
      * FIT: Scales the image the minimum amount while making sure both
      * dimensions fit inside the requested destination area. The resulting
      * destination dimensions might be adjusted to a smaller size than
@@ -153,7 +160,7 @@ public class ImageManager {
         // create file and folder in app specific cache
         File cacheFolder = new File(activity.getCacheDir(), "images");
         cacheFolder.mkdirs(); // don't forget to make the directory
-        File cacheImage = new File(cacheFolder, "temp_image.png");
+        File cacheImage = new File(cacheFolder, "temp_image.jpg");
 
         // write our bitmap to file
         FileOutputStream fos;
@@ -180,21 +187,25 @@ public class ImageManager {
     }
 
     /**
-     * @param activity  activity
-     * @param bitmap    bitmap to save
-     * @param albumName album name to save to in pictures directory
-     * @param fileName  name of file without extension
+     * Saves a bitmap to the device's public Pictures album without a completion listener.
+     *
+     * @param activity  activity used for context, storage access, and permission checks
+     * @param bitmap    bitmap to compress and save as JPEG
+     * @param albumName album subfolder name under the Pictures directory
+     * @param fileName  base file name without extension
      */
     public void saveToGallery(final Activity activity, final Bitmap bitmap, final String albumName, final String fileName) {
         saveToGallery(activity, bitmap, albumName, fileName, null);
     }
 
     /**
-     * @param activity  activity
-     * @param bitmap    bitmap to save
-     * @param albumName album name to save to in pictures directory
-     * @param fileName  name of file without extension
-     * @param listener  success/fail listener
+     * Saves a bitmap to the device's public Pictures album and notifies a listener on completion or failure.
+     *
+     * @param activity  activity used for context, storage access, and permission checks
+     * @param bitmap    bitmap to compress and save as JPEG
+     * @param albumName album subfolder name under the Pictures directory
+     * @param fileName  base file name without extension
+     * @param listener  optional listener receiving the saved {@link Uri} on success or an {@link Exception} on failure
      */
     public void saveToGallery(final Activity activity, final Bitmap bitmap, final String albumName, final String fileName, final SuccessFailListener listener) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -242,11 +253,14 @@ public class ImageManager {
     }
 
     /**
-     * @param activity  context
-     * @param bitmap    bitmap to save
-     * @param albumName album name to save to in pictures directory
-     * @param fileName  name of file without extension
-     * @return uri of file saved
+     * Inserts and writes a JPEG bitmap to the Pictures album using MediaStore on Android 10+ or
+     * delegates to legacy storage.
+     *
+     * @param activity  activity used to access the content resolver or legacy storage
+     * @param bitmap    bitmap to compress and write
+     * @param albumName album subfolder name under Pictures
+     * @param fileName  base file name without extension
+     * @return {@link Uri} of the saved image, or {@code null} if saving failed
      */
     private Uri saveToGalleryWithoutPermissionCheck(final Activity activity, final Bitmap bitmap, final String albumName, final String fileName) {
         // https://proandroiddev.com/working-with-scoped-storage-8a7e7cafea3
@@ -276,13 +290,14 @@ public class ImageManager {
     }
 
     /**
-     * WARNING - does not work on android 10+
+     * Writes a JPEG bitmap directly to the public Pictures album directory and triggers a media
+     * scan on pre-Android 10 devices.
      *
-     * @param activity  context
-     * @param bitmap    bitmap to save
-     * @param albumName album name to save to in pictures directory
-     * @param fileName  name of file without extension
-     * @return uri of file saved
+     * @param activity  activity used to broadcast the media scanner intent
+     * @param bitmap    bitmap to compress and write as {@code .jpg}
+     * @param albumName album subfolder name under {@link Environment#DIRECTORY_PICTURES}
+     * @param fileName  base file name without extension
+     * @return file {@link Uri} of the saved image, or {@code null} if creation or writing failed
      */
     private Uri saveToGalleryLegacyWithoutPermissionCheck(Activity activity, Bitmap bitmap, String albumName, String fileName) {
         // create image folder if does not exist
@@ -329,11 +344,10 @@ public class ImageManager {
     }
 
     public static HashMap<String, String> getAllExifData(File file) throws IOException {
-        ExifInterface exifInterface = new ExifInterface(file.getName());
+        ExifInterface exifInterface = new ExifInterface(file.getAbsolutePath());
         return getAllExifData(exifInterface);
     }
 
-    @RequiresApi(api = Build.VERSION_CODES.N)
     public static HashMap<String, String> getAllExifData(InputStream inputStream) throws IOException {
         ExifInterface exifInterface = new ExifInterface(inputStream);
         return getAllExifData(exifInterface);
@@ -348,49 +362,54 @@ public class ImageManager {
         return data;
     }
 
+    /**
+     * Clears author, GPS location, and camera make/model/maker-note EXIF attributes on the given
+     * image file in place.
+     *
+     * @param file image file whose sensitive EXIF metadata should be stripped and saved
+     * @throws RuntimeException wrapping an {@link IOException} if reading or saving EXIF attributes fails
+     */
     public static void stripSensitiveExifData(File file) {
         try {
-            boolean androidN = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N;
-            ExifInterface exifInterface = new ExifInterface(file.getName());
+            ExifInterface exifInterface = new ExifInterface(file.getAbsolutePath());
             // author
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_ARTIST, null);
+            exifInterface.setAttribute(ExifInterface.TAG_ARTIST, null);
             // location information
             exifInterface.setAttribute(ExifInterface.TAG_GPS_ALTITUDE, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_ALTITUDE_REF, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_DATESTAMP, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_AREA_INFORMATION, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_AREA_INFORMATION, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_DATESTAMP, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_BEARING, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_BEARING_REF, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_DISTANCE, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_DISTANCE_REF, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_LATITUDE, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_LATITUDE_REF, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_LONGITUDE, null);
-            if (androidN)
-                exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_LONGITUDE_REF, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_DIFFERENTIAL, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_DOP, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_IMG_DIRECTION, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_IMG_DIRECTION_REF, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_BEARING, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_BEARING_REF, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_DISTANCE, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_DISTANCE_REF, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_LATITUDE, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_LATITUDE_REF, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_LONGITUDE, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_LONGITUDE_REF, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_DIFFERENTIAL, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_DOP, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_IMG_DIRECTION, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_IMG_DIRECTION_REF, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_LATITUDE, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_LATITUDE_REF, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_LONGITUDE, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_LONGITUDE_REF, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_MAP_DATUM, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_MEASURE_MODE, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_MAP_DATUM, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_MEASURE_MODE, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_PROCESSING_METHOD, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_SATELLITES, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_SPEED, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_SPEED_REF, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_STATUS, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_SATELLITES, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_SPEED, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_SPEED_REF, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_STATUS, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_TIMESTAMP, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_TRACK, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_TRACK_REF, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_GPS_VERSION_ID, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_TRACK, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_TRACK_REF, null);
+            exifInterface.setAttribute(ExifInterface.TAG_GPS_VERSION_ID, null);
             // device
             exifInterface.setAttribute(ExifInterface.TAG_MAKE, null);
-            if (androidN) exifInterface.setAttribute(ExifInterface.TAG_MAKER_NOTE, null);
+            exifInterface.setAttribute(ExifInterface.TAG_MAKER_NOTE, null);
             exifInterface.setAttribute(ExifInterface.TAG_MODEL, null);
             exifInterface.setAttribute(ExifInterface.TAG_MAKE, null);
             exifInterface.saveAttributes();
@@ -403,9 +422,9 @@ public class ImageManager {
      * Utility function for creating a scaled version of an existing bitmap
      *
      * @param unscaledBitmap Bitmap to scale
-     * @param dstWidth Wanted width of destination bitmap
-     * @param dstHeight Wanted height of destination bitmap
-     * @param scalingLogic Logic to use to avoid image stretching
+     * @param dstWidth       Wanted width of destination bitmap
+     * @param dstHeight      Wanted height of destination bitmap
+     * @param scalingLogic   Logic to use to avoid image stretching
      * @return New scaled bitmap object
      */
     public static Bitmap createScaledBitmap(Bitmap unscaledBitmap, int dstWidth, int dstHeight,
@@ -426,18 +445,18 @@ public class ImageManager {
      * Calculate optimal down-sampling factor given the dimensions of a source
      * image, the dimensions of a destination area and a scaling logic.
      *
-     * @param srcWidth Width of source image
-     * @param srcHeight Height of source image
-     * @param dstWidth Width of destination area
-     * @param dstHeight Height of destination area
+     * @param srcWidth     Width of source image
+     * @param srcHeight    Height of source image
+     * @param dstWidth     Width of destination area
+     * @param dstHeight    Height of destination area
      * @param scalingLogic Logic to use to avoid image stretching
      * @return Optimal down scaling sample size for decoding
      */
     public static int calculateSampleSize(int srcWidth, int srcHeight, int dstWidth, int dstHeight,
                                           ScalingLogic scalingLogic) {
         if (scalingLogic == ScalingLogic.FIT) {
-            final float srcAspect = (float)srcWidth / (float)srcHeight;
-            final float dstAspect = (float)dstWidth / (float)dstHeight;
+            final float srcAspect = (float) srcWidth / (float) srcHeight;
+            final float dstAspect = (float) dstWidth / (float) dstHeight;
 
             if (srcAspect > dstAspect) {
                 return srcWidth / dstWidth;
@@ -445,8 +464,8 @@ public class ImageManager {
                 return srcHeight / dstHeight;
             }
         } else {
-            final float srcAspect = (float)srcWidth / (float)srcHeight;
-            final float dstAspect = (float)dstWidth / (float)dstHeight;
+            final float srcAspect = (float) srcWidth / (float) srcHeight;
+            final float dstAspect = (float) dstWidth / (float) dstHeight;
 
             if (srcAspect > dstAspect) {
                 return srcHeight / dstHeight;
@@ -459,26 +478,26 @@ public class ImageManager {
     /**
      * Calculates source rectangle for scaling bitmap
      *
-     * @param srcWidth Width of source image
-     * @param srcHeight Height of source image
-     * @param dstWidth Width of destination area
-     * @param dstHeight Height of destination area
+     * @param srcWidth     Width of source image
+     * @param srcHeight    Height of source image
+     * @param dstWidth     Width of destination area
+     * @param dstHeight    Height of destination area
      * @param scalingLogic Logic to use to avoid image stretching
      * @return Optimal source rectangle
      */
     public static Rect calculateSrcRect(int srcWidth, int srcHeight, int dstWidth, int dstHeight,
                                         ScalingLogic scalingLogic) {
         if (scalingLogic == ScalingLogic.CROP) {
-            final float srcAspect = (float)srcWidth / (float)srcHeight;
-            final float dstAspect = (float)dstWidth / (float)dstHeight;
+            final float srcAspect = (float) srcWidth / (float) srcHeight;
+            final float dstAspect = (float) dstWidth / (float) dstHeight;
 
             if (srcAspect > dstAspect) {
-                final int srcRectWidth = (int)(srcHeight * dstAspect);
+                final int srcRectWidth = (int) (srcHeight * dstAspect);
                 final int srcRectLeft = (srcWidth - srcRectWidth) / 2;
                 return new Rect(srcRectLeft, 0, srcRectLeft + srcRectWidth, srcHeight);
             } else {
-                final int srcRectHeight = (int)(srcWidth / dstAspect);
-                final int scrRectTop = (int)(srcHeight - srcRectHeight) / 2;
+                final int srcRectHeight = (int) (srcWidth / dstAspect);
+                final int scrRectTop = (int) (srcHeight - srcRectHeight) / 2;
                 return new Rect(0, scrRectTop, srcWidth, scrRectTop + srcRectHeight);
             }
         } else {
@@ -489,23 +508,23 @@ public class ImageManager {
     /**
      * Calculates destination rectangle for scaling bitmap
      *
-     * @param srcWidth Width of source image
-     * @param srcHeight Height of source image
-     * @param dstWidth Width of destination area
-     * @param dstHeight Height of destination area
+     * @param srcWidth     Width of source image
+     * @param srcHeight    Height of source image
+     * @param dstWidth     Width of destination area
+     * @param dstHeight    Height of destination area
      * @param scalingLogic Logic to use to avoid image stretching
      * @return Optimal destination rectangle
      */
     public static Rect calculateDstRect(int srcWidth, int srcHeight, int dstWidth, int dstHeight,
                                         ScalingLogic scalingLogic) {
         if (scalingLogic == ScalingLogic.FIT) {
-            final float srcAspect = (float)srcWidth / (float)srcHeight;
-            final float dstAspect = (float)dstWidth / (float)dstHeight;
+            final float srcAspect = (float) srcWidth / (float) srcHeight;
+            final float dstAspect = (float) dstWidth / (float) dstHeight;
 
             if (srcAspect > dstAspect) {
-                return new Rect(0, 0, dstWidth, (int)(dstWidth / srcAspect));
+                return new Rect(0, 0, dstWidth, (int) (dstWidth / srcAspect));
             } else {
-                return new Rect(0, 0, (int)(dstHeight * srcAspect), dstHeight);
+                return new Rect(0, 0, (int) (dstHeight * srcAspect), dstHeight);
             }
         } else {
             return new Rect(0, 0, dstWidth, dstHeight);
