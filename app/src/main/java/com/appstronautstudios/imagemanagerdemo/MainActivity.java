@@ -194,6 +194,9 @@ public class MainActivity extends AppCompatActivity {
             Paint p = new Paint();
             p.setColor(Color.RED);
             c.drawCircle(100, 100, 75, p);
+            p.setTextSize(16);
+            p.setTextAlign(Paint.Align.CENTER);
+            c.drawText("This area is transparent", 100, 20, p);
             ImageManager.getInstance().shareImageWithoutPermissions(this, bmp);
         });
 

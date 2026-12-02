@@ -6,7 +6,6 @@ import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
@@ -17,7 +16,6 @@ import android.media.ExifInterface;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
-import android.os.ParcelFileDescriptor;
 import android.provider.MediaStore;
 import android.view.View;
 import android.widget.ImageView;
@@ -33,14 +31,10 @@ import com.karumi.dexter.listener.PermissionRequest;
 import com.karumi.dexter.listener.single.PermissionListener;
 
 import java.io.File;
-import java.io.FileDescriptor;
-import java.io.FileInputStream;
-import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
-import java.nio.channels.FileChannel;
 import java.util.HashMap;
 
 public class ImageManager {
@@ -68,7 +62,7 @@ public class ImageManager {
             "CFAPattern", "CustomRendered", "ExposureMode", "WhiteBalance", "DigitalZoomRatio",
             "FocalLengthIn35mmFilm", "SceneCaptureType", "GainControl", "Contrast", "Saturation",
             "Sharpness", "DeviceSettingDescription", "SubjectDistanceRange", "ImageUniqueID",
-            "CameraOwnerName", "CameraOwnerName", "BodySerialNumber", "LensSpecification",
+            "CameraOwnerName", "BodySerialNumber", "LensSpecification",
             "LensMake", "LensModel", "LensSerialNumber", "GPSVersionID", "GPSLatitudeRef",
             "GPSLatitude", "GPSLongitudeRef", "GPSLongitude", "GPSAltitudeRef", "GPSAltitude",
             "GPSTimeStamp", "GPSSatellites", "GPSStatus", "GPSMeasureMode", "GPSDOP",
@@ -131,7 +125,7 @@ public class ImageManager {
      */
     public Bitmap viewToBitmap(View view) {
         // define a bitmap with the same size as the view
-        Bitmap returnedBitmap = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_4444);
+        Bitmap returnedBitmap = Bitmap.createBitmap(view.getWidth(), view.getHeight(), Bitmap.Config.ARGB_8888);
         // bind a canvas to it
         Canvas canvas = new Canvas(returnedBitmap);
         // set background
@@ -150,13 +144,33 @@ public class ImageManager {
     }
 
     /**
-     * writes image to cache and shares with an intent flag permission circumventing requirement to
-     * write to external storage
+     * Writes image to cache and shares with an intent flag permission circumventing requirement to
+     * write to external storage.
      *
-     * @param activity activity
+     * <p>Replaces transparent pixels by resolving the activity theme's background color in the
+     * following order before falling back to {@link Color#WHITE}:
+     * <ol>
+     *   <li>{@link android.R.attr#windowBackground} (if defined as a color rather than a drawable)</li>
+     *   <li>{@link android.R.attr#colorBackground}</li>
+     *   <li>{@link Color#WHITE}</li>
+     * </ol>
+     *
+     * @param activity activity used for cache directory, theme resolution, and starting the chooser
      * @param bitmap   bitmap to share
      */
     public void shareImageWithoutPermissions(Activity activity, Bitmap bitmap) {
+        shareImageWithoutPermissions(activity, bitmap, resolveBackgroundColor(activity));
+    }
+
+    /**
+     * writes image to cache and shares with an intent flag permission circumventing requirement to
+     * write to external storage
+     *
+     * @param activity         activity
+     * @param bitmap           bitmap to share
+     * @param backgroundColour colour to use in place of transparency
+     */
+    public void shareImageWithoutPermissions(Activity activity, Bitmap bitmap, int backgroundColour) {
         // create file and folder in app specific cache
         File cacheFolder = new File(activity.getCacheDir(), "images");
         cacheFolder.mkdirs(); // don't forget to make the directory
@@ -166,7 +180,9 @@ public class ImageManager {
         FileOutputStream fos;
         try {
             fos = new FileOutputStream(cacheImage); // overwrites this image every time
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 100, fos);
+            Bitmap flattened = flattenBitmap(bitmap, backgroundColour);
+            flattened.compress(Bitmap.CompressFormat.JPEG, 100, fos);
+            if (flattened != bitmap) flattened.recycle();
             fos.close();
         } catch (IOException e) {
             e.printStackTrace();
@@ -377,7 +393,6 @@ public class ImageManager {
             // location information
             exifInterface.setAttribute(ExifInterface.TAG_GPS_ALTITUDE, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_ALTITUDE_REF, null);
-            exifInterface.setAttribute(ExifInterface.TAG_GPS_DATESTAMP, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_AREA_INFORMATION, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_DATESTAMP, null);
             exifInterface.setAttribute(ExifInterface.TAG_GPS_DEST_BEARING, null);
@@ -411,7 +426,6 @@ public class ImageManager {
             exifInterface.setAttribute(ExifInterface.TAG_MAKE, null);
             exifInterface.setAttribute(ExifInterface.TAG_MAKER_NOTE, null);
             exifInterface.setAttribute(ExifInterface.TAG_MODEL, null);
-            exifInterface.setAttribute(ExifInterface.TAG_MAKE, null);
             exifInterface.saveAttributes();
         } catch (IOException e) {
             throw new RuntimeException(e);
@@ -529,5 +543,56 @@ public class ImageManager {
         } else {
             return new Rect(0, 0, dstWidth, dstHeight);
         }
+    }
+
+    /**
+     * Resolves a solid background color from the given context's theme to use when flattening
+     * transparent bitmaps.
+     *
+     * <p>Theme attributes are checked in the following order:
+     * <ol>
+     *   <li>{@link android.R.attr#windowBackground} (skipped if it points to a non-color drawable)</li>
+     *   <li>{@link android.R.attr#colorBackground}</li>
+     * </ol>
+     *
+     * @param context context whose theme will be queried
+     * @return resolved background color ARGB integer, or {@link Color#WHITE} if neither attribute
+     * resolves to a color
+     */
+    public static int resolveBackgroundColor(Context context) {
+        android.util.TypedValue tv = new android.util.TypedValue();
+        int[] attrs = new int[]{android.R.attr.windowBackground, android.R.attr.colorBackground};
+        for (int attr : attrs) {
+            if (context.getTheme().resolveAttribute(attr, tv, true)) {
+                if (tv.resourceId != 0) {
+                    try {
+                        return androidx.core.content.ContextCompat.getColor(context, tv.resourceId);
+                    } catch (android.content.res.Resources.NotFoundException ignored) {
+                        // Drawable windowBackground (e.g., shape/layer-list), fall back to next attribute
+                    }
+                } else if (tv.type >= android.util.TypedValue.TYPE_FIRST_COLOR_INT
+                        && tv.type <= android.util.TypedValue.TYPE_LAST_COLOR_INT) {
+                    return tv.data;
+                }
+            }
+        }
+        return Color.WHITE;
+    }
+
+    /**
+     * Composites a bitmap containing transparency onto a solid background color.
+     * Returns the original bitmap unchanged if {@link Bitmap#hasAlpha()} is {@code false}.
+     *
+     * @param src     source bitmap to flatten
+     * @param bgColor solid background color ARGB integer drawn behind {@code src}
+     * @return a new opaque {@link Bitmap} if {@code src} had alpha, or {@code src} itself if already opaque
+     */
+    public static Bitmap flattenBitmap(Bitmap src, int bgColor) {
+        if (!src.hasAlpha()) return src;
+        Bitmap result = Bitmap.createBitmap(src.getWidth(), src.getHeight(), Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(result);
+        canvas.drawColor(bgColor);
+        canvas.drawBitmap(src, 0, 0, null);
+        return result;
     }
 }
